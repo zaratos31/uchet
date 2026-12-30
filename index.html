@@ -55,6 +55,8 @@ h1{font-size:30px;line-height:1.15;font-weight:700;margin:4px 0 16px;overflow-wr
 
 .btn{display:block;width:100%;min-height:54px;border-radius:15px;background:var(--brand);color:var(--on-brand);font-weight:600;padding:8px 14px}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:12px 0 20px}
+.two:has(+.plain){margin-bottom:12px}
+.btn.plain{background:var(--card);color:var(--brand);margin-bottom:20px}
 .two .btn{background:var(--card)}
 .two .in{color:var(--in)} .two .out{color:var(--out)}
 .seg{display:grid;grid-template-columns:1fr 1fr;background:var(--track);border-radius:12px;padding:3px;margin-bottom:12px}
@@ -206,7 +208,8 @@ const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platfor
 function homeScreen() {
   const all = db.objects.map(totals);
   return [
-    h('div', { cls: 'top' }, h('span'), h('button', { cls: 'link', onclick: backupSheet }, 'Копия данных')),
+    h('div', { cls: 'top' }, db.objects.length ? h('button', { cls: 'link', onclick: () => statementSheet() }, 'Выписка') : h('span'),
+      h('button', { cls: 'link', onclick: backupSheet }, 'Копия данных')),
     h('h1', null, 'Учёт'),
     isIOS && !installed && h('div', { cls: 'tip' }, h('b', null, 'Сначала поставьте на экран «Домой»'),
       'В Safari нажмите «Поделиться» (если её не видно, то сначала •••), потом «На экран „Домой“». Дальше открывайте с иконки: записи, сделанные здесь, туда не перейдут.'),
@@ -242,6 +245,7 @@ function objectScreen(o) {
     h('div', { cls: 'two' },
       h('button', { cls: 'btn in', onclick: () => opSheet(o, { type: 'in' }) }, '+ Приход'),
       h('button', { cls: 'btn out', onclick: () => opSheet(o, { type: 'out' }) }, '− Расход')),
+    h('button', { cls: 'btn plain', onclick: () => statementSheet(o) }, 'Выписка: PDF, Excel, Word'),
     h('div', { cls: 'seg' }, segBtn('ops', 'Записи'), segBtn('people', 'Люди')),
     ...(tab === 'ops' ? opsList(o) : peopleList(o)),
   ];
@@ -448,7 +452,10 @@ function backupSheet() {
   ]);
 }
 async function exportCopy() {
-  const f = new File([JSON.stringify(db)], `uchet-${today()}.json`, { type: 'application/json' });
+  await giveFile(new File([JSON.stringify(db)], `uchet-${today()}.json`, { type: 'application/json' }));
+}
+/* на айфоне открывает «Поделиться», в остальных случаях скачивает файл */
+async function giveFile(f) {
   if (isIOS && navigator.canShare && navigator.canShare({ files: [f] })) {
     try { await navigator.share({ files: [f] }); return; }
     catch (e) { if (e.name === 'AbortError') return; }
@@ -464,5 +471,6 @@ if (navigator.storage && navigator.storage.persist) navigator.storage.persist().
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 render();
 </script>
+<script src="export.js"></script>
 </body>
 </html>
