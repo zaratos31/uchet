@@ -101,6 +101,9 @@ dialog::backdrop{background:var(--bg)}
 'use strict';
 /* ---------- данные: всё лежит в памяти телефона (localStorage) ---------- */
 const KEY = 'uchet.v1';
+/* in: приход; out: расход (adv: деньги выданы человеку на расходы, а не оплата);
+   use: человек потратил из выданного; back: человек вернул в кассу */
+const TYPES = ['in', 'out', 'use', 'back'];
 const empty = () => ({ v: 1, objects: [] });
 let db = load();
 let openId = null, tab = 'ops';
@@ -125,9 +128,10 @@ function clean(d) {
     const people = (o.people || []).map(p => ({ id: str(p.id) || uid(), name: str(p.name) || 'Без имени', agreed: sum(p.agreed) }));
     const ids = new Set(people.map(p => p.id));
     return { id: str(o.id) || uid(), name: str(o.name) || 'Без названия', people,
-      ops: (o.ops || []).map(e => ({ id: str(e.id) || uid(), type: e.type === 'in' ? 'in' : 'out', sum: sum(e.sum),
+      ops: (o.ops || []).map(e => ({ id: str(e.id) || uid(), type: TYPES.includes(e.type) ? e.type : 'out', sum: sum(e.sum),
         note: str(e.note), date: /^\d{4}-\d\d-\d\d$/.test(e.date) ? e.date : today(), at: Number(e.at) || 0,
-        person: e.type !== 'in' && ids.has(e.person) ? e.person : null })).filter(e => e.sum) };
+        person: e.type !== 'in' && ids.has(e.person) ? e.person : null,
+        adv: e.type === 'out' && e.adv === true && ids.has(e.person) })).filter(e => e.sum) };
   }) };
 }
 function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
@@ -137,12 +141,16 @@ function today(d = new Date()) {
 
 /* ---------- расчёты ---------- */
 const add = (list, f) => list.reduce((s, x) => s + f(x), 0);
-const given = (o, p) => add(o.ops, e => e.person === p.id ? e.sum : 0);
+const of = (o, p, f) => add(o.ops, e => e.person === p.id && f(e) ? e.sum : 0);
+const given = (o, p) => of(o, p, e => e.type === 'out' && !e.adv);
+const advanced = (o, p) => of(o, p, e => e.type === 'out' && e.adv);
+const used = (o, p) => of(o, p, e => e.type === 'use');
+const hand = (o, p) => advanced(o, p) - used(o, p) - of(o, p, e => e.type === 'back');
 const owed = (o, p) => Math.max(0, p.agreed - given(o, p));
 function totals(o) {
   const came = add(o.ops, e => e.type === 'in' ? e.sum : 0);
-  const spent = add(o.ops, e => e.type === 'out' ? e.sum : 0);
-  return { came, spent, left: came - spent, owed: add(o.people, p => owed(o, p)) };
+  const spent = add(o.ops, e => e.type === 'out' ? e.sum : e.type === 'back' ? -e.sum : 0);
+  return { came, spent, left: came - spent, owed: add(o.people, p => owed(o, p)), hand: add(o.people, p => Math.max(0, hand(o, p))) };
 }
 const group = n => String(n).replace(/\B(?=(\d{3})+$)/g, '\u00a0');
 const money = n => (n < 0 ? '−' : '') + group(Math.abs(n)) + '\u00a0₸';
@@ -204,6 +212,7 @@ function homeScreen() {
       'В Safari нажмите «Поделиться» (если её не видно, то сначала •••), потом «На экран „Домой“». Дальше открывайте с иконки: записи, сделанные здесь, туда не перейдут.'),
     db.objects.length > 1 && h('div', { cls: 'card', style: 'margin-bottom:12px' },
       h('div', { cls: 'mute' }, 'Осталось по всем объектам'), bigNum(add(all, t => t.left)),
+      add(all, t => t.hand) > 0 && kv('На руках у людей', money(add(all, t => t.hand))),
       add(all, t => t.owed) > 0 && kv('Ещё должны отдать', money(add(all, t => t.owed)))),
     h('div', { cls: 'stack' },
       db.objects.length ? db.objects.map((o, i) => h('button', { cls: 'card obj', onclick: () => go(o.id) },
@@ -227,6 +236,7 @@ function objectScreen(o) {
     h('div', { cls: 'card' },
       h('div', { cls: 'mute' }, 'Осталось'), bigNum(t.left), bar(t),
       kv('Пришло', money(t.came), 'in'), kv('Ушло', money(t.spent), 'out'),
+      t.hand > 0 && kv('Из них на руках у людей', money(t.hand)),
       t.owed > 0 && kv('Ещё должны отдать', money(t.owed)),
       t.owed > 0 && kv('Останется после выплат', money(t.left - t.owed), t.left < t.owed ? 'out' : '')),
     h('div', { cls: 'two' },
@@ -246,10 +256,12 @@ function opsList(o) {
     h('div', { cls: 'day' }, dayName(d)),
     h('div', { cls: 'list' }, list.map(e => {
       const p = o.people.find(x => x.id === e.person);
-      const title = p ? p.name : e.note || (e.type === 'in' ? 'Приход' : 'Расход');
+      const title = p ? p.name : e.note || { in: 'Приход', out: 'Расход', use: 'Трата', back: 'Возврат' }[e.type];
+      const kind = e.adv ? 'на расходы' : e.type === 'use' ? 'трата из выданного' : e.type === 'back' ? 'возврат' : '';
+      const small = [kind, p && e.note].filter(Boolean).join(': ');
       return h('button', { cls: 'row', onclick: () => opSheet(o, e) },
-        h('span', null, title, p && e.note && h('small', null, e.note)),
-        h('span', { cls: 'num ' + e.type }, (e.type === 'in' ? '+' : '−') + money(e.sum)));
+        h('span', null, title, small && h('small', null, small)),
+        h('span', { cls: 'num ' + { in: 'in', back: 'in', out: 'out', use: 'mute' }[e.type] }, { in: '+', back: '+', out: '−', use: '' }[e.type] + money(e.sum)));
     })),
   ]);
 }
@@ -257,12 +269,16 @@ function opsList(o) {
 function peopleList(o) {
   return [h('div', { cls: 'stack' },
     o.people.length ? h('div', { cls: 'list' }, o.people.map(p => {
-      const g = given(o, p), rest = p.agreed - g;
-      const [label, val] = !p.agreed ? ['отдали', g] : rest > 0 ? ['ещё отдать', rest] : rest < 0 ? ['отдали лишнего', -rest] : ['всё отдали', g];
+      const g = given(o, p), rest = p.agreed - g, adv = advanced(o, p), left = hand(o, p);
+      const [label, val] = left > 0 ? ['на руках', left] : left < 0 ? ['перерасход', -left]
+        : adv && !g && !p.agreed ? ['на руках', 0] : !p.agreed ? ['отдали', g] : rest > 0 ? ['ещё отдать', rest] : rest < 0 ? ['отдали лишнего', -rest] : ['всё отдали', g];
       return h('button', { cls: 'row', onclick: () => personSheet(o, p) },
-        h('span', null, p.name, p.agreed > 0 && h('small', null, `отдали ${money(g)} из ${money(p.agreed)}`)),
-        h('span', { cls: 'num' + (rest < 0 && p.agreed ? ' out' : '') }, money(val), h('small', null, label)));
-    })) : h('div', { cls: 'card empty' }, 'Добавьте людей, чтобы видеть, кому сколько отдали и сколько ещё должны.'),
+        h('span', null, p.name,
+          adv > 0 && h('small', null, `выдали ${money(adv)}, потрачено ${money(used(o, p))}`),
+          p.agreed > 0 ? h('small', null, `отдали ${money(g)} из ${money(p.agreed)}`) : adv > 0 && g > 0 && h('small', null, `оплата ${money(g)}`),
+          left !== 0 && rest > 0 && h('small', null, `ещё отдать ${money(rest)}`)),
+        h('span', { cls: 'num' + (left < 0 || (!left && rest < 0 && p.agreed) ? ' out' : '') }, money(val), h('small', null, label)));
+    })) : h('div', { cls: 'card empty' }, 'Добавьте людей, чтобы видеть, кому сколько отдали, сколько осталось на руках и сколько ещё должны.'),
     h('button', { cls: 'btn', onclick: () => personSheet(o) }, 'Добавить человека'))];
 }
 
@@ -316,21 +332,38 @@ function objectSheet(o) {
     if (o) { o.name = name.value.trim(); return; }
     const n = parseSum(sum.value);
     db.objects.push({ id: uid(), name: name.value.trim(), people: [],
-      ops: n ? [{ id: uid(), type: 'in', sum: n, note: 'Сумма по объекту', date: today(), at: Date.now(), person: null }] : [] });
+      ops: n ? [{ id: uid(), type: 'in', sum: n, note: 'Сумма по объекту', date: today(), at: Date.now(), person: null, adv: false }] : [] });
   });
   if (!o) name.focus();
 }
 
 function opSheet(o, e) {
+  if (e.type === 'use' || e.type === 'back') return handSheet(o, e);
   const isNew = !e.id, out = e.type === 'out';
   const cur = o.people.find(p => p.id === e.person);
   const sum = sumInput(e.sum), who = textInput(cur && cur.name, 'Имя, если отдали человеку');
   const note = textInput(e.note, out ? 'Например, цемент' : 'Например, аванс');
   const date = h('input', { type: 'date', value: e.date || today() });
+  const find = nm => cur && cur.name === nm ? cur : o.people.find(x => x.name.toLowerCase() === nm.toLowerCase());
+  /* новая запись предлагает тот же вид, что и прошлая выдача этому человеку */
+  let adv = !!e.adv, chosen = !isNew;
+  const kindBtn = (v, label) => h('button', { type: 'button', onclick: () => { adv = v; chosen = true; showKind(); } }, label);
+  const kinds = [kindBtn(false, 'Оплата'), kindBtn(true, 'На расходы')];
+  const kindHint = h('p', { cls: 'mute', style: 'margin:-4px 4px 16px;font-size:15px' });
+  const kindBox = h('div', null, h('div', { cls: 'seg' }, kinds), kindHint);
+  function showKind() {
+    const nm = who.value.trim(), p = nm && find(nm);
+    if (!chosen) { const last = p && o.ops.filter(x => x.type === 'out' && x.person === p.id).pop(); adv = !!(last && last.adv); }
+    kindBox.hidden = !out || !nm;
+    kinds.forEach((b, i) => b.setAttribute('aria-pressed', String(adv === !!i)));
+    kindHint.textContent = adv ? 'Деньги будут числиться у человека на руках, пока не запишете траты.' : 'Человек получает деньги себе, за работу.';
+  }
+  who.addEventListener('input', showKind); showKind();
   sheet(out ? 'Расход' : 'Приход', [
     field('Сумма, ₸', sum),
     out && field('Кому', who),
-    out && o.people.length > 0 && h('div', { cls: 'chips' }, o.people.map(p => h('button', { type: 'button', onclick: () => { who.value = p.name; } }, p.name))),
+    out && o.people.length > 0 && h('div', { cls: 'chips' }, o.people.map(p => h('button', { type: 'button', onclick: () => { who.value = p.name; showKind(); } }, p.name))),
+    out && kindBox,
     field(out ? 'За что' : 'Откуда', note),
     field('Дата', date),
     !isNew && delButton('Удалить запись', 'Точно удалить?', () => { o.ops = o.ops.filter(x => x !== e); }),
@@ -340,11 +373,31 @@ function opSheet(o, e) {
     let person = null;
     const nm = who.value.trim();
     if (out && nm) {
-      let p = cur && cur.name === nm ? cur : o.people.find(x => x.name.toLowerCase() === nm.toLowerCase());
+      let p = find(nm);
       if (!p) o.people.push(p = { id: uid(), name: nm, agreed: 0 });
       person = p.id;
     }
-    const data = { type: e.type, sum: n, note: note.value.trim(), date: date.value || today(), person };
+    const data = { type: e.type, sum: n, note: note.value.trim(), date: date.value || today(), person, adv: adv && !!person };
+    if (isNew) o.ops.push({ id: uid(), at: Date.now(), ...data }); else Object.assign(e, data);
+  });
+  if (isNew) sum.focus();
+}
+
+/* человек потратил из выданного или вернул остаток */
+function handSheet(o, e) {
+  const isNew = !e.id, back = e.type === 'back', p = o.people.find(x => x.id === e.person);
+  const now = p ? hand(o, p) : 0;
+  const sum = sumInput(e.sum || (back && now > 0 ? now : 0)), note = textInput(e.note, back ? 'Необязательно' : 'Например, цемент');
+  const date = h('input', { type: 'date', value: e.date || today() });
+  sheet(back ? 'Возврат' : 'Трата', [
+    p && h('div', { cls: 'card', style: 'margin-bottom:16px' }, h('div', { cls: 'mute' }, p.name + ', сейчас на руках'),
+      h('div', { cls: 'num', style: 'font-size:22px;font-weight:700' }, money(now))),
+    field('Сумма, ₸', sum), field(back ? 'Комментарий' : 'За что', note), field('Дата', date),
+    !isNew && delButton('Удалить запись', 'Точно удалить?', () => { o.ops = o.ops.filter(x => x !== e); }),
+  ], () => {
+    const n = parseSum(sum.value);
+    if (!n) return fail(sum, 'Введите сумму');
+    const data = { type: e.type, sum: n, note: note.value.trim(), date: date.value || today(), person: e.person, adv: false };
     if (isNew) o.ops.push({ id: uid(), at: Date.now(), ...data }); else Object.assign(e, data);
   });
   if (isNew) sum.focus();
@@ -354,11 +407,17 @@ function personSheet(o, p) {
   const name = textInput(p && p.name, 'Например, Ерлан'), agreed = sumInput(p && p.agreed);
   sheet(p ? 'Человек' : 'Новый человек', [
     p && h('button', { type: 'button', cls: 'btn', style: 'margin-bottom:18px', onclick: () => opSheet(o, { type: 'out', person: p.id }) }, 'Отдать деньги'),
+    p && advanced(o, p) > 0 && h('div', null,
+      h('div', { cls: 'card' }, h('div', { cls: 'mute' }, 'Сейчас на руках'),
+        h('div', { cls: 'num' + (hand(o, p) < 0 ? ' out' : ''), style: 'font-size:22px;font-weight:700' }, money(hand(o, p)))),
+      h('div', { cls: 'two' },
+        h('button', { type: 'button', cls: 'btn out', onclick: () => opSheet(o, { type: 'use', person: p.id }) }, 'Записать трату'),
+        h('button', { type: 'button', cls: 'btn in', onclick: () => opSheet(o, { type: 'back', person: p.id }) }, 'Вернули в кассу'))),
     field('Имя', name),
     field('Сколько всего должны отдать, ₸', agreed),
-    p && h('div', { cls: 'card' }, h('div', { cls: 'mute' }, 'Уже отдали'), h('div', { cls: 'num', style: 'font-size:22px;font-weight:700' }, money(given(o, p)))),
-    p && delButton('Удалить человека', 'Точно удалить? Расходы останутся', () => {
-      o.ops.forEach(e => { if (e.person === p.id) { e.person = null; e.note = e.note ? p.name + ', ' + e.note : p.name; } });
+    p && h('div', { cls: 'card' }, h('div', { cls: 'mute' }, 'Уже отдали оплатой'), h('div', { cls: 'num', style: 'font-size:22px;font-weight:700' }, money(given(o, p)))),
+    p && delButton('Удалить человека', 'Точно удалить? Записи останутся', () => {
+      o.ops.forEach(e => { if (e.person === p.id) { e.person = null; e.adv = false; e.note = e.note ? p.name + ', ' + e.note : p.name; } });
       o.people = o.people.filter(x => x !== p);
     }),
   ], () => {
